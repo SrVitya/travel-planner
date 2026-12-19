@@ -74,6 +74,40 @@ function expenseTotal(rows,c){
   }
   return total;
 }
+// Net opposing debts across all expense currencies, rounding only at the end.
+function consolidatedBalances(byCurrency,base,fx){
+  const exact=Object.fromEntries(people.map(p=>[p,0])),scale=factor(base);
+  for(const [c,b] of Object.entries(byCurrency)){
+    for(const p of people){
+      if(!b[p])continue;
+      const v=convertFX(b[p]/factor(c),c,base,fx)*scale;
+      if(!Number.isFinite(v))return null;
+      exact[p]+=v;
+    }
+  }
+  const rounded=Object.fromEntries(people.map(p=>[p,Math.floor(exact[p])]));
+  if(!Object.values(rounded).every(Number.isSafeInteger))return null;
+  const remainder=-people.reduce((sum,p)=>sum+rounded[p],0);
+  if(remainder<0||remainder>people.length)return null;
+  const order=people.slice().sort((a,b)=>(exact[b]-rounded[b])-(exact[a]-rounded[a]));
+  for(let i=0;i<remainder;i++)rounded[order[i]]++;
+  return rounded;
+}
+function paintSettlement(all){
+  const box=$('#expense-settlement');
+  if(!box)return;
+  if(!all.length){box.innerHTML='<p class="muted">Добавьте первый расход.</p>';return}
+  const fx=rates?.rates,native=computeBalances(all);
+  let base='RUB',other='USD',b=consolidatedBalances(native,base,fx);
+  if(!b){base='USD';other='RUB';b=consolidatedBalances(native,base,fx)}
+  if(!b){box.innerHTML='<p class="muted">Для общего расчёта нужны курсы всех валют с ненулевым балансом. Обновите курсы; исходные суммы доступны ниже.</p>';return}
+  function money(n){
+    const amount=n/factor(base),v=n===0?0:convertFX(amount,base,other,fx);
+    return '<strong>'+fmt(amount,base)+'</strong><div class="muted">'+(Number.isFinite(v)?'≈ '+fmt(v,other):other+': курс недоступен')+'</div>';
+  }
+  const moves=transfers(b);
+  box.innerHTML='<p class="sub">Общий баланс после зачёта встречных долгов</p>'+people.map(p=>'<div class="expense-balance"><span>'+esc(p)+'<span class="muted" style="display:block">'+(b[p]>0?'получить':b[p]<0?'доплатить':'без долга')+'</span></span><div style="text-align:right;overflow-wrap:anywhere" class="'+(b[p]>0?'positive':b[p]<0?'negative':'')+'">'+money(b[p])+'</div></div>').join('')+'<p class="sub">Кому и сколько перевести</p>'+(moves.length?moves.map(([a,z,n])=>'<div class="expense-balance"><strong>'+esc(a)+' → '+esc(z)+'</strong><div style="text-align:right;overflow-wrap:anywhere">'+money(n)+'</div></div>').join(''):'<p class="muted">Общих долгов нет.</p>')+'<p class="sub">Расчёт по последнему доступному курсу. Суммы в другой валюте — эквиваленты, а не дополнительные переводы. Выберите одну валюту оплаты.</p>';
+}
 function expenseFXLine(amount,from){
   return '<p class="muted" data-expense-amount="'+esc(amount)+'" data-expense-currency="'+esc(from)+'"></p>';
 }
@@ -97,10 +131,11 @@ function paintExpenseFX(){
     el.textContent=expenseEquivalent(Number(el.dataset.expenseAmount),el.dataset.expenseCurrency);
     el.hidden=!el.textContent;
   }
+  paintSettlement(all);
   paintExpensePreview();
 }
 function showExpenses(){expenseFXDay=today();const all=items('expenses'),e=all.find(x=>x.id===editing.expenses)||{},b=computeBalances(all);let balance='';for(const c of Object.keys(b)){const total=all.filter(x=>x.currency===c).reduce((s,x)=>s+Number(x.amount),0);balance+='<h3>'+esc(c)+' · всего '+fmt(total,c)+'</h3>'+expenseFXLine(total,c)+people.map(p=>'<div class="expense-balance"><span>'+p+'</span><strong class="'+(b[c][p]>0?'positive':b[c][p]<0?'negative':'')+'">'+fmt(b[c][p]/factor(c),c)+'</strong></div>').join('')+'<p class="sub">Кому перевести</p>'+ (transfers(b[c]).map(([a,z,n])=>'<p>'+a+' → '+z+': <strong>'+fmt(n/factor(c),c)+'</strong></p>'+expenseFXLine(n/factor(c),c)).join('')||'<p class="muted">Все рассчитались.</p>')+'<hr>'}
-dash.innerHTML='<h2>Совместные расходы</h2>'+note()+panel('Всего потрачено · эквивалент','<div id="expense-total" style="display:flex;flex-wrap:wrap;gap:12px" aria-live="polite"></div><p id="expense-fx-date" class="sub" aria-live="polite"></p><div class="actions">'+btn('Обновить курсы','fx-refresh')+'</div><p class="sub">Пересчёт по последнему доступному курсу <a href="https://www.exchangerate-api.com/" target="_blank" rel="noopener">ExchangeRate-API</a>. Суммы приблизительные; взаиморасчёты остаются в исходных валютах.</p>')+panel(e.id?'Изменить расход':'Добавить расход','<form data-form="expenses">'+field('Описание','title','text',e.title||'','required maxlength="150"')+'<div class="cols">'+field('Сумма','amount','number',e.amount||'','required min="0.01" max="1000000000" step="0.01"')+select('Валюта','currency',currencies,e.currency||tripCurrency())+'</div><p id="expense-preview" class="muted" aria-live="polite" hidden></p>'+select('Кто оплатил','payer',people,e.payer||people[0])+field('Дата','date','date',e.date||today(),'required')+'<p class="sub">На кого разделить поровну</p><div class="checkboxes">'+people.map(p=>'<label><input type="checkbox" name="split" value="'+p+'" '+((e.split||people).includes(p)?'checked':'')+'>'+p+'</label>').join('')+'</div><div class="actions"><button class="primary">Сохранить</button></div></form>')+panel('Баланс по каждой валюте',balance||'<p class="muted">Добавьте первый расход.</p>')+panel('История',entries('expenses',all.slice().sort((a,b)=>b.date.localeCompare(a.date)),x=>'<strong>'+esc(x.title)+' · '+fmt(Number(x.amount),x.currency)+'</strong>'+expenseFXLine(x.amount,x.currency)+'<p class="muted">'+shortDate(x.date)+' · оплатил(а) '+esc(x.payer)+' · делим: '+esc(x.split.join(', '))+'</p>'));
+dash.innerHTML='<h2>Совместные расходы</h2>'+note()+panel('Всего потрачено · эквивалент','<div id="expense-total" style="display:flex;flex-wrap:wrap;gap:12px" aria-live="polite"></div><p id="expense-fx-date" class="sub" aria-live="polite"></p><div class="actions">'+btn('Обновить курсы','fx-refresh')+'</div><p class="sub">Пересчёт по последнему доступному курсу <a href="https://www.exchangerate-api.com/" target="_blank" rel="noopener">ExchangeRate-API</a>. Суммы приблизительные; исходные расходы не изменяются.</p>')+panel(e.id?'Изменить расход':'Добавить расход','<form data-form="expenses">'+field('Описание','title','text',e.title||'','required maxlength="150"')+'<div class="cols">'+field('Сумма','amount','number',e.amount||'','required min="0.01" max="1000000000" step="0.01"')+select('Валюта','currency',currencies,e.currency||tripCurrency())+'</div><p id="expense-preview" class="muted" aria-live="polite" hidden></p>'+select('Кто оплатил','payer',people,e.payer||people[0])+field('Дата','date','date',e.date||today(),'required')+'<p class="sub">На кого разделить поровну</p><div class="checkboxes">'+people.map(p=>'<label><input type="checkbox" name="split" value="'+p+'" '+((e.split||people).includes(p)?'checked':'')+'>'+p+'</label>').join('')+'</div><div class="actions"><button class="primary">Сохранить</button></div></form>')+panel('Кто кому должен · все валюты','<div id="expense-settlement" aria-live="polite"></div>')+panel('Справочно · по исходным валютам','<p class="sub">Отдельные балансы без взаимозачёта между валютами. Если используете общий расчёт выше, отдельно эти суммы переводить не нужно.</p>'+(balance||'<p class="muted">Добавьте первый расход.</p>'))+panel('История',entries('expenses',all.slice().sort((a,b)=>b.date.localeCompare(a.date)),x=>'<strong>'+esc(x.title)+' · '+fmt(Number(x.amount),x.currency)+'</strong>'+expenseFXLine(x.amount,x.currency)+'<p class="muted">'+shortDate(x.date)+' · оплатил(а) '+esc(x.payer)+' · делим: '+esc(x.split.join(', '))+'</p>'));
 const form=dash.querySelector('form[data-form="expenses"]');
 form.elements.amount.addEventListener('input',paintExpensePreview);
 form.elements.currency.addEventListener('change',paintExpensePreview);
@@ -132,7 +167,7 @@ function validEntry(k,x){if(!x||typeof x!=='object'||typeof x.id!=='string'||x.i
 function storeForm(form){const k=form.dataset.form,fd=new FormData(form),x=Object.fromEntries(fd.entries());x.id=editing[k]||id();x.updated=Date.now();if(k==='expenses'){x.amount=Number(x.amount);x.split=fd.getAll('split');if(factor(x.currency)===1&&!Number.isInteger(x.amount)){notice('Для этой валюты укажите целую сумму');return}}if(!validEntry(k,x)){notice('Проверьте даты, сумму и участников');return}const all=items(k).filter(a=>a.id!==x.id);all.push(x);save(k,all);delete editing[k];setView(current);notice(storageFailed?'Сохранено только в памяти':'Сохранено')}
 function exportData(){const data={version:1,exportedAt:new Date().toISOString(),data:Object.fromEntries(keys.map(k=>[k,items(k)]))};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='travel-data-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notice('Файл данных подготовлен')}
 async function importData(file){if(!file)return;try{if(file.size>2e6)throw Error('too large');const p=JSON.parse(await file.text());if(p.version!==1||!p.data||!keys.every(k=>Array.isArray(p.data[k])&&p.data[k].every(x=>validEntry(k,x))))throw Error('invalid format');for(const k of keys){const map=new Map(items(k).map(x=>[x.id,x]));for(const x of p.data[k]){const old=map.get(x.id);if(!old||Number(x.updated||0)>Number(old.updated||0))map.set(x.id,x)}save(k,[...map.values()])}notice('Данные объединены');setView(current)}catch(e){notice('Не удалось импортировать: неверный формат файла')}}
-function showMore(){dash.innerHTML='<h2>Настройки и данные</h2>'+panel('Установить на телефон','<p>Для быстрого доступа добавьте приложение на домашний экран. Расписание и сохранённые записи работают офлайн после первого успешного открытия.</p><div class="actions">'+btn('Установить приложение','install')+'</div><p class="sub">iPhone: откройте ссылку в Safari → Поделиться → На экран «Домой». Android: Chrome → меню → Установить приложение / Добавить на главный экран. Из Telegram сначала откройте во внешнем браузере.</p>')+panel('Обмен данными','<p>Экспортируйте записи об отелях, расходах, местах и событиях в JSON и передайте файл участникам через Telegram. Импорт объединяет записи по идентификатору, более свежая версия заменяет старую. Удаления не синхронизируются; удаляйте запись на каждом устройстве при необходимости.</p><div class="actions">'+btn('Экспорт JSON','export')+'</div><label class="field">Импорт JSON<input type="file" id="import-file" accept=".json,application/json"></label><p class="sub">Файл может содержать личные записи. Не публикуйте его в открытом доступе.</p>')+panel('Версия','<p>Travel Planner · 4.8</p><p class="sub">GitHub Pages · статический сайт. Онлайн-погода, курсы и трекер требуют интернет.</p><div class="actions">'+btn('Обновить страницу','reload')+'</div>');$('#import-file').onchange=e=>importData(e.target.files[0])}
+function showMore(){dash.innerHTML='<h2>Настройки и данные</h2>'+panel('Установить на телефон','<p>Для быстрого доступа добавьте приложение на домашний экран. Расписание и сохранённые записи работают офлайн после первого успешного открытия.</p><div class="actions">'+btn('Установить приложение','install')+'</div><p class="sub">iPhone: откройте ссылку в Safari → Поделиться → На экран «Домой». Android: Chrome → меню → Установить приложение / Добавить на главный экран. Из Telegram сначала откройте во внешнем браузере.</p>')+panel('Обмен данными','<p>Экспортируйте записи об отелях, расходах, местах и событиях в JSON и передайте файл участникам через Telegram. Импорт объединяет записи по идентификатору, более свежая версия заменяет старую. Удаления не синхронизируются; удаляйте запись на каждом устройстве при необходимости.</p><div class="actions">'+btn('Экспорт JSON','export')+'</div><label class="field">Импорт JSON<input type="file" id="import-file" accept=".json,application/json"></label><p class="sub">Файл может содержать личные записи. Не публикуйте его в открытом доступе.</p>')+panel('Версия','<p>Travel Planner · 4.9</p><p class="sub">GitHub Pages · статический сайт. Онлайн-погода, курсы и трекер требуют интернет.</p><div class="actions">'+btn('Обновить страницу','reload')+'</div>');$('#import-file').onchange=e=>importData(e.target.files[0])}
 dash.addEventListener('submit',e=>{const f=e.target.closest('form[data-form]');if(!f)return;e.preventDefault();storeForm(f)});
 dash.addEventListener('click',async e=>{const b=e.target.closest('[data-action]');if(!b)return;const a=b.dataset.action,k=b.dataset.key;
 if(a.startsWith('edit:')){editing[a.split(':')[1]]=k;setView(current);dash.scrollIntoView({block:'start'});return}
