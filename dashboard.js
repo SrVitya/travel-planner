@@ -5,7 +5,7 @@ const people=['Дима','Оля','Аня','Витя'], currencies=['RUB','THB',
 const cities=[
 ['Москва','Europe/Moscow',55.76,37.62],['Санкт-Петербург','Europe/Moscow',59.93,30.34],['Шымкент','Asia/Almaty',42.32,69.59],['Бангкок','Asia/Bangkok',13.76,100.50],['Дананг','Asia/Ho_Chi_Minh',16.05,108.20],['Хошимин','Asia/Ho_Chi_Minh',10.82,106.63],['Гуанчжоу','Asia/Shanghai',23.13,113.26],['Ташкент','Asia/Tashkent',41.31,69.24],['Пекин','Asia/Shanghai',39.90,116.41]];
 const keys=['hotels','places','expenses','plans'];
-let memory={}, installPrompt=null, current='flights', editing={}, rates=null, requestVersion=0, storageFailed=false;
+let memory={}, installPrompt=null, current='home', editing={}, rates=null, requestVersion=0, storageFailed=false;
 function read(k,fallback){try{const raw=localStorage.getItem('trip-v4-'+k);return raw===null?(memory[k]??fallback):JSON.parse(raw)}catch(e){return memory[k]??fallback}}
 function save(k,v){memory[k]=v;try{localStorage.setItem('trip-v4-'+k,JSON.stringify(v));return true}catch(e){storageFailed=true;notice('Хранилище недоступно: данные только до закрытия страницы');return false}}
 function items(k){const a=read(k,[]);return Array.isArray(a)?a:[]}
@@ -25,21 +25,136 @@ function shortDate(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(s||''))return '—';return 
 function dateOf(s){return /^\d{2}\.\d{2}$/.test(s)?(s.endsWith('.12')?'2026':'2027')+'-'+s.slice(3)+'-'+s.slice(0,2):''}
 function safeDate(s){return typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))}
 function note(){return '<p class="sub">Данные этого раздела хранятся на устройстве. Для передачи другим участникам используйте экспорт и импорт во вкладке «Ещё». Автоматической синхронизации нет.</p>'}
-function setView(v){current=v;requestVersion++;for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.view===v));flightPanel.hidden=v!=='flights';dash.hidden=v==='flights';if(v==='flights'){render();return}({clocks:showClocks,calendar:showCalendar,weather:showWeather,hotels:showHotels,currency:showCurrency,expenses:showExpenses,places:showPlaces,more:showMore}[v]||showMore)()}
-const nav=[['flights','✈ Рейсы'],['calendar','Календарь'],['clocks','Время'],['weather','Погода'],['hotels','Отели'],['currency','Валюты'],['expenses','Расходы'],['places','Места'],['more','Ещё']];
+function setView(v){current=v;requestVersion++;for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.view===v));flightPanel.hidden=v!=='flights';dash.hidden=v==='flights';if(v==='flights'){render();return}({home:showHome,clocks:showClocks,calendar:showCalendar,weather:showWeather,hotels:showHotels,currency:showCurrency,expenses:showExpenses,places:showPlaces,more:showMore}[v]||showMore)()}
+const nav=[['home','Главная'],['flights','✈ Рейсы'],['calendar','Календарь'],['clocks','Время'],['weather','Погода'],['hotels','Отели'],['currency','Валюты'],['expenses','Расходы'],['places','Места'],['more','Ещё']];
 for(const [v,t] of nav){const b=document.createElement('button');b.textContent=t;b.dataset.view=v;b.onclick=()=>setView(v);tabs.append(b)}
+
+let homeMonth='',homeDate='',homeDay='',homeWeatherRun=0,homeWeatherLoading=false,homeWeatherFailed=false,homeWeatherData={},calendarDate='';
+const dayMS=86400000;
+const isoDay=x=>new Date(x).toISOString().slice(0,10);
+const dayStamp=d=>Date.parse(d+'T00:00:00Z');
+function homeCityFor(d){
+  if(d<'2026-12-19')return 'Санкт-Петербург';
+  if(d==='2026-12-19')return 'Шымкент';
+  if(d<'2026-12-24')return 'Бангкок';
+  if(d<'2027-01-06')return 'Дананг';
+  if(d<'2027-01-09')return 'Хошимин';
+  return 'Санкт-Петербург';
+}
+function monthDays(month){
+  const [y,m]=month.split('-').map(Number),first=Date.UTC(y,m-1,1),end=Date.UTC(y,m,1),start=(new Date(first).getUTCDay()+6)%7;
+  const out=Array(start).fill('');
+  for(let x=first;x<end;x+=dayMS)out.push(isoDay(x));
+  while(out.length%7)out.push('');
+  return out;
+}
+function homeEvents(){
+  const by={};
+  const add=(d,o)=>{if(safeDate(d))(by[d]||(by[d]=[])).push(o)};
+  for(const f of flights){
+    const r=f.r,dep=dateOf(r[3]),arr=dateOf(r[5]),who=f.g.who.join(', ');
+    if(dep&&dep===arr){add(dep,{kind:'flight',icon:'✈',short:r[1],time:r[4],title:r[0]+' · '+r[1],note:r[4]+' → '+r[6]+' · '+who})}
+    else{
+      add(dep,{kind:'flight',icon:'↗',short:r[1],time:r[4],title:'Вылет · '+r[0]+' · '+r[1],note:r[4]+' · '+who});
+      add(arr,{kind:'flight',icon:'↘',short:r[1],time:r[6],title:'Прилёт · '+r[0].split(' → ')[1]+' · '+r[1],note:r[6]+' · '+who});
+    }
+  }
+  for(const x of items('hotels')){
+    add(x.in,{kind:'hotel',icon:'⌂',short:'Заезд',title:'Заселение · '+x.title,note:[x.city,x.guests].filter(Boolean).join(' · ')});
+    add(x.out,{kind:'hotel',icon:'⌂',short:'Выезд',title:'Выезд · '+x.title,note:[x.city,x.guests].filter(Boolean).join(' · ')});
+  }
+  for(const x of items('plans'))add(x.date,{kind:'plan',icon:'●',short:x.title,title:x.title,note:x.note||''});
+  for(const a of Object.values(by))a.sort((x,y)=>(x.time||'99:99').localeCompare(y.time||'99:99'));
+  return by;
+}
+function homeWeatherIcon(n){
+  if(n===0)return '☀️';if(n<=2)return '🌤️';if(n===3)return '☁️';if(n<=48)return '🌫️';if(n<=67)return '🌧️';if(n<=77)return '❄️';if(n<=82)return '🌧️';if(n<=86)return '❄️';return '⛈️';
+}
+function homeForecast(d){
+  const t=today(),offset=(dayStamp(d)-dayStamp(t))/dayMS;
+  if(offset<0||offset>=7)return null;
+  const city=homeCityFor(d),record=homeWeatherData[city],daily=record?.data?.daily,i=daily?.time?.indexOf(d)??-1;
+  if(i<0||!Number.isFinite(daily.temperature_2m_max?.[i])||!Number.isFinite(daily.temperature_2m_min?.[i])||!Number.isFinite(daily.weather_code?.[i]))return null;
+  return {city,max:Math.round(daily.temperature_2m_max[i]),min:Math.round(daily.temperature_2m_min[i]),code:daily.weather_code[i],rain:daily.precipitation_probability_max?.[i],cached:record.cached};
+}
+function paintHomeCalendar(){
+  const grid=$('#home-grid'),head=$('#home-month'),detail=$('#home-day-detail'),status=$('#home-weather-status');
+  if(!grid||!head||!detail||!status)return;
+  const t=today(),by=homeEvents(),days=monthDays(homeMonth);
+  head.textContent=new Intl.DateTimeFormat('ru-RU',{year:'numeric',month:'long',timeZone:'UTC'}).format(new Date(dayStamp(homeMonth+'-01'))).replace(' г.','');
+  grid.innerHTML=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(s=>'<div class="home-weekday">'+s+'</div>').join('')+days.map(d=>{
+    if(!d)return '<div class="home-blank" aria-hidden="true"></div>';
+    const events=by[d]||[],fly=events.filter(x=>x.kind==='flight'),plan=events.filter(x=>x.kind!=='flight'),wx=homeForecast(d);
+    const mark=(list,cls,icon)=>list.length?'<span class="home-event '+cls+(list.length===1?' home-one':'')+'"><span aria-hidden="true">'+icon+'</span> <span class="home-event-count">'+list.length+'</span><span class="home-event-title">'+esc(list[0].short)+(list.length>1?' +'+(list.length-1):'')+'</span></span>':'';
+    const label=d+(wx?', '+wx.city+', '+weatherText(wx.code)+', '+wx.min+'…'+wx.max+' °C':'')+(fly.length?', рейсов: '+fly.length:'')+(plan.length?', событий: '+plan.length:'');
+    return '<button type="button" class="home-day'+(d===t?' is-today':'')+(d<t?' is-past':'')+'" data-action="home-day" data-key="'+d+'" aria-pressed="'+String(d===homeDate)+'" aria-label="'+esc(label)+'"><span class="home-day-num">'+Number(d.slice(8))+'</span>'+(wx?'<span class="home-day-weather" title="'+esc(wx.city+' · '+weatherText(wx.code))+'"><span>'+homeWeatherIcon(wx.code)+'</span><span>'+wx.max+'°</span></span>':'<span class="home-day-weather home-day-empty" aria-hidden="true"></span>')+'<span class="home-day-events">'+mark(fly,'home-flight','✈')+mark(plan,'home-plan','●')+'</span></button>';
+  }).join('');
+  const events=by[homeDate]||[],wx=homeForecast(homeDate);
+  const dateTitle=new Intl.DateTimeFormat('ru-RU',{weekday:'long',day:'numeric',month:'long',timeZone:'UTC'}).format(new Date(dayStamp(homeDate)));
+  detail.innerHTML='<div class="home-detail-head"><div><strong>'+esc(dateTitle)+'</strong>'+(homeDate===t?' <span class="home-today-label">Сегодня</span>':'')+(homeDate>='2026-12-17'&&homeDate<='2027-01-11'?'<p class="muted">'+esc(itinerary(homeDate))+'</p>':'')+'</div>'+btn('+ Событие','home-add',homeDate)+'</div>'+(wx?'<div class="home-detail-weather"><span>'+homeWeatherIcon(wx.code)+'</span><div><strong>'+esc(wx.city)+' · '+wx.max+'° / '+wx.min+'°</strong><p class="muted">'+esc(weatherText(wx.code))+(Number.isFinite(wx.rain)?' · осадки '+wx.rain+'%':'')+(wx.cached?' · сохранённый прогноз':'')+'</p></div></div>':'')+(events.length?events.map(x=>'<div class="home-detail-event"><span class="home-event-icon '+(x.kind==='flight'?'home-flight':'home-plan')+'">'+x.icon+'</span><div><strong>'+esc(x.title)+'</strong><p class="muted">'+esc(x.note)+'</p></div></div>').join(''):'<p class="muted home-empty-note">Нет запланированных событий.</p>');
+  const weatherCities=[...new Set(Array.from({length:7},(_,i)=>homeCityFor(isoDay(dayStamp(t)+i*dayMS))))];
+  const cached=weatherCities.some(c=>homeWeatherData[c]?.cached);
+  status.textContent=homeWeatherLoading?'Погода на 7 дней: загрузка…':homeWeatherFailed?(cached?'Не удалось обновить часть прогноза · показаны сохранённые данные':'Прогноз доступен не для всех дней'):'Погода на 7 дней по маршруту Ани и Вити · Open-Meteo'+(cached?' · сохранённые данные':'');
+}
+async function loadHomeWeather(force=false){
+  const version=++homeWeatherRun,t=today(),names=[...new Set(Array.from({length:7},(_,i)=>homeCityFor(isoDay(dayStamp(t)+i*dayMS))))];
+  const required=names.map(name=>({name,city:cities.find(c=>c[0]===name),cached:read('weather-'+name,null)}));
+  homeWeatherData={};homeWeatherFailed=false;homeWeatherLoading=true;
+  for(const {name,cached} of required)if(cached?.data?.daily)homeWeatherData[name]={data:cached.data,cached:true};
+  if(current==='home')paintHomeCalendar();
+  await Promise.all(required.map(async({name,city,cached})=>{
+    const age=Date.now()-Number(cached?.saved),covers=Array.from({length:7},(_,i)=>isoDay(dayStamp(t)+i*dayMS)).filter(d=>homeCityFor(d)===name).every(d=>cached?.data?.daily?.time?.includes(d));
+    if(!force&&cached?.data?.daily&&age>=0&&age<1800000&&covers){if(version===homeWeatherRun)homeWeatherData[name]={data:cached.data,cached:false};return}
+    try{
+      const params=new URLSearchParams({latitude:city[2],longitude:city[3],current:'temperature_2m,weather_code,wind_speed_10m',daily:'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',timezone:city[1],forecast_days:'7'});
+      const data=await fetchJSON('https://api.open-meteo.com/v1/forecast?'+params);
+      if(!data?.current||!Array.isArray(data?.daily?.time))throw Error('Invalid forecast');
+      if(version!==homeWeatherRun)return;
+      save('weather-'+name,{saved:Date.now(),data});
+      homeWeatherData[name]={data,cached:false};
+    }catch(e){if(version===homeWeatherRun)homeWeatherFailed=true}
+  }));
+  if(version===homeWeatherRun){homeWeatherLoading=false;if(current==='home')paintHomeCalendar()}
+}
+function paintHomeFX(){
+  const box=$('#home-fx-rates'),status=$('#home-fx-status');
+  if(!box||!status)return;
+  const local=tripCurrency(),targets=[...new Set([local,'USD','EUR'])];
+  box.innerHTML=targets.map(c=>{
+    const n=c==='VND'?1000:1,value=convertFX(n,c,'RUB',rates?.rates);
+    return '<button type="button" class="home-rate" data-action="home-converter" data-key="'+c+'"><span class="home-rate-label">'+fxMeta[c][0]+' '+c+(c===local?' · местная':'')+'</span><strong>'+(Number.isFinite(value)?fmt(value,'RUB'):'—')+'</strong><span class="muted">за '+n.toLocaleString('ru-RU')+' '+c+'</span></button>';
+  }).join('');
+  const ts=Number(rates?.time_last_update_unix);
+  status.textContent=Number.isFinite(ts)&&ts>0?'Курс на '+new Date(ts*1000).toLocaleDateString('ru-RU')+(rates.cached?' · сохранённый':'')+(fxError?' · '+fxError:''):(fxError||'Загружаем актуальные курсы…');
+}
+function showHome(){
+  const t=today();if(!homeMonth||homeDay!==t){homeMonth=t.slice(0,7);homeDate=t}homeDay=t;
+  dash.innerHTML='<section class="panel home-calendar"><div class="home-calendar-heading"><div><h2>Календарь поездки</h2><div class="home-month-nav"><button type="button" data-action="home-prev" aria-label="Предыдущий месяц">‹</button><strong id="home-month"></strong><button type="button" data-action="home-next" aria-label="Следующий месяц">›</button></div></div>'+btn('Сегодня','home-today')+'</div><div id="home-grid" class="home-grid"></div><div class="home-calendar-footer"><span><span class="home-legend-flight">✈</span> Перелёты</span><span><span class="home-legend-plan">●</span> События и отели</span></div><div class="home-weather-info"><span id="home-weather-status" class="muted"></span><button type="button" data-action="home-weather-refresh" class="home-text-button">Обновить</button></div><div id="home-day-detail" class="home-day-detail" aria-live="polite"></div></section><section class="panel home-currency"><div class="top home-rate-heading"><h2>Курсы к рублю</h2><button type="button" data-action="fx-refresh" class="home-text-button">Обновить</button></div><div id="home-fx-rates" class="home-rates" aria-live="polite"></div><p id="home-fx-status" class="sub" aria-live="polite"></p><p class="sub home-source">ExchangeRate-API · ориентировочные курсы</p></section>';
+  paintHomeCalendar();paintHomeFX();loadHomeWeather(false);loadFX(false);
+}
+function changeHomeMonth(delta){
+  const [y,m]=homeMonth.split('-').map(Number);
+  homeMonth=isoDay(Date.UTC(y,m-1+delta,1)).slice(0,7);
+  const t=today();homeDate=homeMonth===t.slice(0,7)?t:homeMonth+'-01';
+  paintHomeCalendar();
+}
+function refreshHomeDay(){
+  if(current==='home'&&today()!==homeDay)showHome();
+}
+setInterval(refreshHomeDay,30000);
+
 function showClocks(){dash.innerHTML='<h2>Местное время</h2><div class="clock-grid">'+cities.map((c,i)=>'<div class="panel"><div class="muted">'+esc(c[0])+'</div><div class="clock-val" data-clock="'+i+'"></div><div class="sub" data-date="'+i+'"></div></div>').join('')+'</div>';tick()}
 function tick(){if(current!=='clocks')return;const now=new Date();for(const c of dash.querySelectorAll('[data-clock]')){const city=cities[Number(c.dataset.clock)];c.textContent=new Intl.DateTimeFormat('ru-RU',{timeZone:city[1],hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(now)}for(const c of dash.querySelectorAll('[data-date]')){const city=cities[Number(c.dataset.date)];c.textContent=new Intl.DateTimeFormat('ru-RU',{timeZone:city[1],weekday:'short',day:'numeric',month:'short'}).format(now)}}
 setInterval(tick,1000);
 function itinerary(d){if(d==='2026-12-17')return 'Москва → Шымкент → Бангкок · Дима и Оля';if(d<'2026-12-20')return 'Бангкок · Дима и Оля';if(d<'2026-12-23')return 'Бангкок · все четверо';if(d==='2026-12-23')return 'Дима и Оля: Бангкок → Дананг · Аня и Витя: Бангкок';if(d==='2026-12-24')return 'Аня и Витя: Бангкок → Дананг · Дима и Оля: Дананг';if(d<'2027-01-02')return 'Вьетнам · все четверо (предварительно)';if(d<'2027-01-08')return 'Вьетнам · Оля, Аня, Витя (предварительно)';if(d<'2027-01-11')return 'Вьетнам · Оля (предварительно)';return 'Возвращение Оли'}
-function showCalendar(){const dates=[],t=today();for(let x=Date.parse('2026-12-17T00:00:00Z');x<=Date.parse('2027-01-11T00:00:00Z');x+=86400000)dates.push(new Date(x).toISOString().slice(0,10));dates.sort((a,b)=>(a<t?1:0)-(b<t?1:0)||a.localeCompare(b));
+function showCalendar(){const dates=[],t=today();for(let x=Date.parse('2026-12-17T00:00:00Z');x<=Date.parse('2027-01-11T00:00:00Z');x+=86400000)dates.push(new Date(x).toISOString().slice(0,10));for(const d of [...items('plans').map(x=>x.date),calendarDate])if(safeDate(d)&&!dates.includes(d))dates.push(d);dates.sort((a,b)=>(a<t?1:0)-(b<t?1:0)||a.localeCompare(b));
 const plans=items('plans'),hotels=items('hotels'),e=plans.find(x=>x.id===editing.plans)||{};
 let body='<h2>Календарь поездки</h2><p class="sub">Дни с сегодняшнего — сверху. План совместного отдыха ориентировочный; перелёты в Дананг: Дима и Оля — 23.12, Аня и Витя — 24.12.</p>';
-body+=panel(e.id?'Изменить событие':'Добавить событие','<form data-form="plans">'+field('Дата','date','date',e.date||t,'required')+field('Событие','title','text',e.title||'','required maxlength="160"')+textArea('Заметка','note',e.note)+'<button class="primary">Сохранить</button></form>');
+body+=panel(e.id?'Изменить событие':'Добавить событие','<form data-form="plans">'+field('Дата','date','date',e.date||calendarDate||t,'required')+field('Событие','title','text',e.title||'','required maxlength="160"')+textArea('Заметка','note',e.note)+'<button class="primary">Сохранить</button></form>');
 for(const d of dates){let events=[];for(const f of flights){const r=f.r;if(dateOf(r[3])===d)events.push('🛫 '+r[4]+' · '+r[0]+' · '+f.g.who.join(', ')+(r[1]?' · '+r[1]:''));if(dateOf(r[5])===d)events.push('🛬 '+r[6]+' · '+r[0].split(' → ')[1]+' · '+f.g.who.join(', '))}
 for(const x of hotels){if(x.in===d)events.push('Заселение · '+x.title+(x.guests?' · '+x.guests:''));if(x.out===d)events.push('Выезд · '+x.title+(x.guests?' · '+x.guests:''))}
 const mine=plans.filter(x=>x.date===d);
-body+='<section class="panel '+(d===t?'today':d<t?'day-past':'')+'"><strong>'+shortDate(d)+(d===t?' · Сегодня':'')+'</strong><p class="muted">'+esc(itinerary(d))+'</p>'+events.map(s=>'<p class="entry">'+esc(s)+'</p>').join('')+mine.map(x=>'<div class="entry"><strong>'+esc(x.title)+'</strong><p class="muted">'+esc(x.note)+'</p><div class="actions">'+btn('Изменить','edit:plans',x.id)+btn('Удалить','delete:plans',x.id)+'</div></div>').join('')+'</section>'}
+body+='<section class="panel '+(d===t?'today':d<t?'day-past':'')+'"><strong>'+shortDate(d)+(d===t?' · Сегодня':'')+'</strong><p class="muted">'+esc(d>='2026-12-17'&&d<='2027-01-11'?itinerary(d):'')+'</p>'+events.map(s=>'<p class="entry">'+esc(s)+'</p>').join('')+mine.map(x=>'<div class="entry"><strong>'+esc(x.title)+'</strong><p class="muted">'+esc(x.note)+'</p><div class="actions">'+btn('Изменить','edit:plans',x.id)+btn('Удалить','delete:plans',x.id)+'</div></div>').join('')+'</section>'}
 dash.innerHTML=body}
 function entries(k,rows,renderRow){return rows.length?rows.map(x=>'<div class="entry">'+renderRow(x)+'<div class="actions">'+btn('Изменить','edit:'+k,x.id)+btn('Удалить','delete:'+k,x.id)+'</div></div>').join(''):'<p class="muted">Пока ничего не добавлено.</p>'}
 const defaultHotels=[{"id":"trip-hotel-shymkent","title":"Pana Boutique Hotel Shymkent","city":"Шымкент","address":"Шымкент, улица Байсеитова, 4, Казахстан","in":"2026-12-18","out":"2026-12-19","status":"Оплачено","note":"Заезд по бронированию 18 декабря; прилёт по текущему расписанию 19 декабря в 02:30. Проверьте позднее заселение.","mapUrl":"","updated":0},{"id":"trip-hotel-ibis","title":"Ibis Styles Bangkok Silom","city":"Бангкок","address":"289 Silom Road, Silom, Bangrak District, Bangkok, Thailand","in":"2026-12-20","out":"2026-12-23","status":"Оплачено","note":"","mapUrl":"","updated":0,"guests":"Витя и Аня"},{"id":"trip-hotel-danang","title":"Апартаменты в Нгуханьшоне","city":"Дананг","address":"Ngũ Hành Sơn, Đà Nẵng, Vietnam","in":"2026-12-23","out":"2027-01-06","status":"Не указан","note":"Точная точка жилья — по ссылке Google Maps.","mapUrl":"https://maps.app.goo.gl/DeUm9hxWsgJHNyjc8?g_st=ic","updated":0},{"id":"trip-hotel-saigon","title":"Saigon Amigo Hotel","city":"Хошимин","address":"185/24 Pham Ngu Lao Street, District 1, Ho Chi Minh City, Vietnam","in":"2027-01-06","out":"2027-01-10","status":"Не указан","note":"","mapUrl":"","updated":0},{"id":"trip-hotel-bangkok-second","title":"RakYim Siam Hotel - Sukhumvit 15 โรงแรมรักษ์ยิ้มสยาม","city":"Бангкок","address":"","in":"2026-12-18","out":"2026-12-23","status":"Не указан","note":"Предварительные даты по расписанию перелётов: прилёт 18.12 в 05:50, вылет 23.12 в 16:20 (TG594). Даты бронирования не подтверждены.","mapUrl":"https://goo.gl/maps/BC1JMHdp7pkEHyvR8","updated":0,"guests":"Дима и Оля"}];
@@ -158,8 +273,8 @@ function validRate(r,c){return typeof r?.[c]==='number'&&Number.isFinite(r[c])&&
 function convertFX(amount,from,to,r){return from===to?amount:validRate(r,from)&&validRate(r,to)?amount*r[to]/r[from]:NaN}
 function rateText(v){return new Intl.NumberFormat('ru-RU',{maximumSignificantDigits:6}).format(v)}
 function paintFX(){const el=$('#fx-result'),date=$('#fx-date');if(!el||!date)return;const r=rates?.rates,a=fxNumber(fxAmount),local=tripCurrency(),valid=Number.isFinite(a)&&a>=0&&a<=1e15;const ts=Number(rates?.time_last_update_unix);date.textContent=Number.isFinite(ts)&&ts>0?'Курсы поставщика: '+new Date(ts*1000).toLocaleString('ru-RU')+(rates.cached?' · сохранённые':'')+(fxError?' · '+fxError:''):(fxError||'Загружаем актуальные курсы…');if(!valid){el.innerHTML='<p class="muted">Введите корректную неотрицательную сумму.</p>';return}el.innerHTML=currencyOrder(local).filter(c=>c!==fxFrom).map(c=>{const value=convertFX(a,fxFrom,c,r),unit=convertFX(1,fxFrom,c,r),ok=Number.isFinite(value),top=c===local||c==='RUB';return '<button type="button" class="entry" data-action="fx-select" data-key="'+c+'" '+(!ok?'disabled ':'')+'style="width:100%;display:flex;align-items:center;text-align:left;gap:12px;padding:13px 10px;margin:6px 0;border:1px solid '+(top?'var(--accent)':'var(--line)')+';background:'+(top?'var(--soft)':'var(--card)')+';border-radius:11px"><span style="font-size:24px">'+fxMeta[c][0]+'</span><span style="flex:1;min-width:0"><strong>'+c+(c===local?' · местная':'')+'</strong><span class="muted" style="display:block">'+fxMeta[c][1]+'</span><span class="muted" style="display:block">'+(Number.isFinite(unit)?'1 '+fxFrom+' = '+rateText(unit)+' '+c:'Курс недоступен')+'</span></span><strong style="text-align:right;font-size:clamp(15px,4vw,21px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;max-width:48%">'+(ok?fmt(value,c):'—')+'</strong></button>'}).join('')}
-function paintActiveFX(){if(current==='expenses')paintExpenseFX();else if(current==='currency')paintFX()}
-async function loadFX(force){const version=++requestVersion,cached=read('fx',null);fxError='';if(cached?.data?.rates){rates={...cached.data,cached:true};paintActiveFX();const age=Date.now()-cached.saved;const next=Number(cached.data.time_next_update_unix)*1000;if(!force&&age>=0&&age<3600000&&(!Number.isFinite(next)||next>Date.now()))return}try{const d=await fetchJSON('https://open.er-api.com/v6/latest/USD');if(d.result!=='success'||!currencies.some(c=>validRate(d.rates,c)))throw Error('invalid rates');save('fx',{saved:Date.now(),data:d});if((current==='currency'||current==='expenses')&&version===requestVersion){rates=d;paintActiveFX()}}catch(e){if((current==='currency'||current==='expenses')&&version===requestVersion){if(rates)rates.cached=true;fxError=rates?'Не удалось обновить':'Нет подключения к курсам';paintActiveFX();notice('Не удалось обновить курсы')}}}
+function paintActiveFX(){if(current==='expenses')paintExpenseFX();else if(current==='currency')paintFX();else if(current==='home')paintHomeFX()}
+async function loadFX(force){const version=++requestVersion,cached=read('fx',null);fxError='';if(cached?.data?.rates){rates={...cached.data,cached:true};paintActiveFX();const age=Date.now()-cached.saved;const next=Number(cached.data.time_next_update_unix)*1000;if(!force&&age>=0&&age<3600000&&(!Number.isFinite(next)||next>Date.now()))return}try{const d=await fetchJSON('https://open.er-api.com/v6/latest/USD');if(d.result!=='success'||!currencies.some(c=>validRate(d.rates,c)))throw Error('invalid rates');save('fx',{saved:Date.now(),data:d});if((current==='currency'||current==='expenses'||current==='home')&&version===requestVersion){rates=d;paintActiveFX()}}catch(e){if((current==='currency'||current==='expenses'||current==='home')&&version===requestVersion){if(rates)rates.cached=true;fxError=rates?'Не удалось обновить':'Нет подключения к курсам';paintActiveFX();notice('Не удалось обновить курсы')}}}
 function selectFX(c){if(!currencies.includes(c))return;const v=convertFX(fxNumber(fxAmount),fxFrom,c,rates?.rates);if(!Number.isFinite(v))return;fxFrom=c;fxManual=true;fxAmount=String(Number(v.toPrecision(14)));$('#fx-from').value=c;$('#fx-amount').value=fxAmount;paintFX()}
 function refreshFXDay(){const d=today();if(current==='currency'&&d!==fxLastDay)showCurrency();if(current==='expenses'&&d!==expenseFXDay){expenseFXDay=d;loadFX(false)}}
 setInterval(refreshFXDay,30000);
@@ -167,9 +282,15 @@ function validEntry(k,x){if(!x||typeof x!=='object'||typeof x.id!=='string'||x.i
 function storeForm(form){const k=form.dataset.form,fd=new FormData(form),x=Object.fromEntries(fd.entries());x.id=editing[k]||id();x.updated=Date.now();if(k==='expenses'){x.amount=Number(x.amount);x.split=fd.getAll('split');if(factor(x.currency)===1&&!Number.isInteger(x.amount)){notice('Для этой валюты укажите целую сумму');return}}if(!validEntry(k,x)){notice('Проверьте даты, сумму и участников');return}const all=items(k).filter(a=>a.id!==x.id);all.push(x);save(k,all);delete editing[k];setView(current);notice(storageFailed?'Сохранено только в памяти':'Сохранено')}
 function exportData(){const data={version:1,exportedAt:new Date().toISOString(),data:Object.fromEntries(keys.map(k=>[k,items(k)]))};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='travel-data-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notice('Файл данных подготовлен')}
 async function importData(file){if(!file)return;try{if(file.size>2e6)throw Error('too large');const p=JSON.parse(await file.text());if(p.version!==1||!p.data||!keys.every(k=>Array.isArray(p.data[k])&&p.data[k].every(x=>validEntry(k,x))))throw Error('invalid format');for(const k of keys){const map=new Map(items(k).map(x=>[x.id,x]));for(const x of p.data[k]){const old=map.get(x.id);if(!old||Number(x.updated||0)>Number(old.updated||0))map.set(x.id,x)}save(k,[...map.values()])}notice('Данные объединены');setView(current)}catch(e){notice('Не удалось импортировать: неверный формат файла')}}
-function showMore(){dash.innerHTML='<h2>Настройки и данные</h2>'+panel('Установить на телефон','<p>Для быстрого доступа добавьте приложение на домашний экран. Расписание и сохранённые записи работают офлайн после первого успешного открытия.</p><div class="actions">'+btn('Установить приложение','install')+'</div><p class="sub">iPhone: откройте ссылку в Safari → Поделиться → На экран «Домой». Android: Chrome → меню → Установить приложение / Добавить на главный экран. Из Telegram сначала откройте во внешнем браузере.</p>')+panel('Обмен данными','<p>Экспортируйте записи об отелях, расходах, местах и событиях в JSON и передайте файл участникам через Telegram. Импорт объединяет записи по идентификатору, более свежая версия заменяет старую. Удаления не синхронизируются; удаляйте запись на каждом устройстве при необходимости.</p><div class="actions">'+btn('Экспорт JSON','export')+'</div><label class="field">Импорт JSON<input type="file" id="import-file" accept=".json,application/json"></label><p class="sub">Файл может содержать личные записи. Не публикуйте его в открытом доступе.</p>')+panel('Версия','<p>Travel Planner · 4.10</p><p class="sub">GitHub Pages · статический сайт. Онлайн-погода, курсы и трекер требуют интернет.</p><div class="actions">'+btn('Обновить страницу','reload')+'</div>');$('#import-file').onchange=e=>importData(e.target.files[0])}
+function showMore(){dash.innerHTML='<h2>Настройки и данные</h2>'+panel('Установить на телефон','<p>Для быстрого доступа добавьте приложение на домашний экран. Расписание и сохранённые записи работают офлайн после первого успешного открытия.</p><div class="actions">'+btn('Установить приложение','install')+'</div><p class="sub">iPhone: откройте ссылку в Safari → Поделиться → На экран «Домой». Android: Chrome → меню → Установить приложение / Добавить на главный экран. Из Telegram сначала откройте во внешнем браузере.</p>')+panel('Обмен данными','<p>Экспортируйте записи об отелях, расходах, местах и событиях в JSON и передайте файл участникам через Telegram. Импорт объединяет записи по идентификатору, более свежая версия заменяет старую. Удаления не синхронизируются; удаляйте запись на каждом устройстве при необходимости.</p><div class="actions">'+btn('Экспорт JSON','export')+'</div><label class="field">Импорт JSON<input type="file" id="import-file" accept=".json,application/json"></label><p class="sub">Файл может содержать личные записи. Не публикуйте его в открытом доступе.</p>')+panel('Версия','<p>Travel Planner · 4.11</p><p class="sub">GitHub Pages · статический сайт. Онлайн-погода, курсы и трекер требуют интернет.</p><div class="actions">'+btn('Обновить страницу','reload')+'</div>');$('#import-file').onchange=e=>importData(e.target.files[0])}
 dash.addEventListener('submit',e=>{const f=e.target.closest('form[data-form]');if(!f)return;e.preventDefault();storeForm(f)});
 dash.addEventListener('click',async e=>{const b=e.target.closest('[data-action]');if(!b)return;const a=b.dataset.action,k=b.dataset.key;
+if(a==='home-day'){homeDate=k;paintHomeCalendar();dash.querySelector('[data-action="home-day"][data-key="'+k+'"]')?.focus({preventScroll:true});return}
+if(a==='home-prev'||a==='home-next'){changeHomeMonth(a==='home-prev'?-1:1);return}
+if(a==='home-today'){homeDate=today();homeMonth=homeDate.slice(0,7);paintHomeCalendar();return}
+if(a==='home-weather-refresh'){loadHomeWeather(true);return}
+if(a==='home-add'){calendarDate=k;delete editing.plans;setView('calendar');dash.scrollIntoView({block:'start'});return}
+if(a==='home-converter'){fxFrom=k;fxManual=true;fxLastDay=today();setView('currency');return}
 if(a.startsWith('edit:')){editing[a.split(':')[1]]=k;setView(current);dash.scrollIntoView({block:'start'});return}
 if(a.startsWith('delete:')){const c=a.split(':')[1];if(confirm('Удалить запись?')){save(c,items(c).filter(x=>x.id!==k));delete editing[c];setView(current)}return}
 if(a==='copyhotel'||a==='copyplace'){const x=items(a==='copyhotel'?'hotels':'places').find(x=>x.id===k);if(x?.address)copy(x.address)}
@@ -180,5 +301,5 @@ if(a==='export')exportData();if(a==='reload')location.reload();if(a==='install')
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(reg=>{reg.update().catch(()=>{})}).catch(()=>{});
 seedHotels();
-setView('flights');
+setView('home');
 })();
