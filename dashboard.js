@@ -25,7 +25,7 @@ function shortDate(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(s||''))return '—';return 
 function dateOf(s){return /^\d{2}\.\d{2}$/.test(s)?(s.endsWith('.12')?'2026':'2027')+'-'+s.slice(3)+'-'+s.slice(0,2):''}
 function safeDate(s){return typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))}
 function note(){return '<p class="sub">Данные этого раздела хранятся на устройстве. Для передачи другим участникам используйте экспорт и импорт во вкладке «Ещё». Автоматической синхронизации нет.</p>'}
-function setView(v){current=v;requestVersion++;for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.view===v));flightPanel.hidden=v!=='flights';dash.hidden=v==='flights';if(v==='flights'){render();return}({home:showHome,clocks:showClocks,calendar:showCalendar,weather:showWeather,hotels:showHotels,currency:showCurrency,expenses:showExpenses,places:showPlaces,more:showMore}[v]||showMore)()}
+function setView(v){if(current==='places'&&v!=='places'){placeLive.clear();placeRoute.clear();placeDraft=null;placeResults=[];placeLookupSerial++}current=v;requestVersion++;for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.view===v));flightPanel.hidden=v!=='flights';dash.hidden=v==='flights';if(v==='flights'){render();return}({home:showHome,clocks:showClocks,calendar:showCalendar,weather:showWeather,hotels:showHotels,currency:showCurrency,expenses:showExpenses,places:showPlaces,more:showMore}[v]||showMore)()}
 const nav=[['home','Главная'],['flights','✈ Рейсы'],['calendar','Календарь'],['clocks','Время'],['weather','Погода'],['hotels','Отели'],['currency','Валюты'],['expenses','Расходы'],['places','Места'],['more','Ещё']];
 for(const [v,t] of nav){const b=document.createElement('button');b.textContent=t;b.dataset.view=v;b.onclick=()=>setView(v);tabs.append(b)}
 
@@ -196,7 +196,123 @@ function hotelMap(x){const url=String(x.mapUrl||'').trim();if(/^https:\/\/(?:map
 function hotelNights(x){return safeDate(x.in)&&safeDate(x.out)?Math.round((Date.parse(x.out)-Date.parse(x.in))/86400000):null}
 function hotelSort(a,b){return (a.in||'9999').localeCompare(b.in||'9999')}
 function showHotels(){const all=items('hotels'),e=all.find(x=>x.id===editing.hotels)||{},t=today();const sorted=all.slice().sort((a,b)=>(a.out&&a.out<t?1:0)-(b.out&&b.out<t?1:0)||hotelSort(a,b));dash.innerHTML='<h2>Проживание</h2><p class="sub">Данные из бронирований добавлены в общий план. Изменения и новые записи хранятся на устройстве.</p>'+panel('Жильё в поездке',entries('hotels',sorted,x=>{const n=hotelNights(x),past=x.out&&x.out<t,active=x.in&&x.out&&x.in<=t&&t<x.out;return '<div style="'+(past?'opacity:.65':'')+'"><div class="top"><div><strong>'+esc(x.title)+'</strong><p class="muted">'+esc(x.city)+(x.guests?' · '+esc(x.guests):'')+'</p></div><div style="text-align:right;font-size:12px;color:'+(x.status==='Оплачено'?'#16805a':'var(--muted)')+'">'+esc(x.status||'Не указан')+(active?'<br>Период проживания':'')+'</div></div><div class="times"><div><div class="muted">Заезд</div><div class="time">'+shortDate(x.in)+'</div></div><div class="muted">'+(n===null?'Даты уточнить':n+' ноч.')+'</div><div class="right"><div class="muted">Выезд</div><div class="time">'+shortDate(x.out)+'</div></div></div><p class="muted" style="margin-top:12px">'+esc(x.address||'Точная точка на карте')+'</p><p class="sub">'+esc(x.note)+'</p><div class="actions">'+link('На карте',hotelMap(x))+(x.address?btn('Копировать адрес','copyhotel',x.id):'')+(x.mapUrl?btn('Копировать ссылку','copymaphotel',x.id):'')+'</div></div>'}))+panel(e.id?'Изменить жильё':'Добавить жильё','<form data-form="hotels">'+field('Название','title','text',e.title||'','required maxlength="150"')+field('Город','city','text',e.city||'','required maxlength="100"')+field('Кто проживает','guests','text',e.guests||'','maxlength="100"')+field('Адрес','address','text',e.address||'','maxlength="300"')+field('Ссылка Google Maps','mapUrl','url',e.mapUrl||'','maxlength="1000"')+'<div class="cols">'+field('Заезд','in','date',e.in||'')+field('Выезд','out','date',e.out||'')+'</div>'+select('Оплата','status',['Не указан','Оплачено','Не оплачено'],e.status||'Не указан')+textArea('Заметка (без номера брони)', 'note',e.note)+'<button class="primary">Сохранить</button></form>')}
-function showPlaces(){const all=items('places'),e=all.find(x=>x.id===editing.places)||{};dash.innerHTML='<h2>Избранные места</h2>'+note()+panel(e.id?'Изменить место':'Добавить место','<form data-form="places">'+field('Название','title','text',e.title||'','required maxlength="150"')+field('Город','city','text',e.city||'','required maxlength="100"')+select('Категория','category',['Кафе','Ресторан','Пляж','Велосипеды','Достопримечательность','Магазин','Другое'],e.category||'Другое')+field('Адрес','address','text',e.address||'','maxlength="300"')+textArea('Заметка','note',e.note)+'<button class="primary">Сохранить</button></form>')+panel('Сохранённые места',entries('places',all,x=>'<strong>'+esc(x.title)+'</strong><p>'+esc(x.city)+' · '+esc(x.category)+'</p><p class="muted">'+esc(x.address)+'</p><p>'+esc(x.note)+'</p><div class="actions">'+link('На карте',maps([x.title,x.address,x.city].filter(Boolean).join(', ')))+(x.address?btn('Копировать адрес','copyplace',x.id):'')+'</div>'))}
+const googlePlaceCats=['Кафе','Ресторан','Пляж','Велосипеды','Достопримечательность','Магазин','Другое'];
+const googleLinks=new Set(['maps.app.goo.gl','goo.gl','www.google.com','google.com','maps.google.com','www.google.co.th','maps.google.co.th','www.google.com.vn','maps.google.com.vn']);
+function checkedGoogleLink(value){
+  try{const u=new URL(String(value||'').trim());if(u.protocol!=='https:'||u.username||u.password||u.port||!googleLinks.has(u.hostname))return '';
+    if(u.hostname==='goo.gl'&&!u.pathname.startsWith('/maps/'))return '';
+    if(!['maps.app.goo.gl','goo.gl'].includes(u.hostname)&&!u.hostname.startsWith('maps.google.')&&!u.pathname.startsWith('/maps'))return '';
+    return u.href;
+  }catch{return ''}
+}
+function checkedPlaceID(value){return typeof value==='string'&&/^[A-Za-z0-9_-]{5,300}$/.test(value)}
+let mapsEndpoint=String(read('maps-endpoint','')||''),mapsToken='';
+try{mapsToken=sessionStorage.getItem('trip-maps-access')||''}catch{}
+function mapsConfigured(){return !!mapsEndpoint&&!!mapsToken}
+function safeEndpoint(value){
+  try{const u=new URL(String(value||'').trim());return u.protocol==='https:'&&!u.username&&!u.password&&!u.hash&&!u.search?u.href:''}catch{return ''}
+}
+async function mapsCall(body){
+  if(!mapsConfigured())throw Error('Подключите тестовый модуль Google Maps.');
+  const endpoint=safeEndpoint(mapsEndpoint);if(!endpoint)throw Error('Укажите корректный HTTPS-адрес модуля.');
+  const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+mapsToken},body:JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(26000)});
+  const d=await r.json();if(!r.ok||d.error)throw Error(d.error||'Сервис недоступен.');return d
+}
+function mapsSetup(){
+  return '<details class="panel"><summary id="place-config-summary" style="font-weight:700;cursor:pointer">Google Maps · '+(mapsConfigured()?'тестовый модуль подключён':'настройка Demo Key')+'</summary><p class="sub">Ключ хранится только на сервере. Укажите адрес тестового модуля и его отдельный код доступа; сами ключи Google сюда не вводите.</p><form id="place-maps-config">'+field('HTTPS-адрес модуля','endpoint','url',mapsEndpoint,'maxlength="500" required')+'<label class="field">Код доступа<input name="token" type="password" autocomplete="off" maxlength="250" placeholder="'+(mapsToken?'••••••••':'Код тестового сервера')+'"></label><div class="actions"><button class="primary">Подключить</button>'+btn('Отключить','maps-disconnect')+'</div></form><p id="place-config-status" class="sub" aria-live="polite"></p><p class="sub">Поиск отправляет ссылку в Google Maps; расчёт маршрута также использует адрес выбранного отеля. Сохранённые вручную записи работают без модуля. Google Maps: <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">конфиденциальность</a> · <a href="https://maps.google.com/help/terms_maps/" target="_blank" rel="noopener">условия</a>.</p></details>'
+}
+let placeDraft=null,placeResults=[],placeLookupSerial=0,placeHotelId='',placeMode='WALK',placeLive=new Map(),placeRoute=new Map(),placeBusy=new Set();
+function eligibleHotels(){return items('hotels').slice().sort((a,b)=>String(a.in||'').localeCompare(String(b.in||'')))}
+function chosenPlaceHotel(){
+  const all=eligibleHotels();const manual=all.find(h=>h.id===placeHotelId);if(manual)return manual;
+  const d=today(),active=all.filter(h=>h.in&&h.out&&h.in<=d&&d<h.out),inCity=active.filter(h=>h.city===homeCityFor(d));
+  return inCity.find(h=>/Витя|Аня/.test(h.guests||''))||inCity[0]||active.find(h=>/Витя|Аня/.test(h.guests||''))||active[0]||null
+}
+function hotelPicker(){
+  const selected=chosenPlaceHotel();
+  return '<div class="cols"><label class="field">Расстояние от отеля<select id="place-hotel"><option value="">Автоматически по датам</option>'+eligibleHotels().map(h=>'<option value="'+esc(h.id)+'"'+(h.id===placeHotelId?' selected':'')+'>'+esc(h.title+' · '+h.city+' · '+shortDate(h.in)+'–'+shortDate(h.out))+'</option>').join('')+'</select></label><label class="field">Способ передвижения<select id="place-mode"><option value="WALK"'+(placeMode==='WALK'?' selected':'')+'>Пешком</option><option value="DRIVE"'+(placeMode==='DRIVE'?' selected':'')+'>На авто</option></select></label></div><p id="place-hotel-caption" class="sub">'+(selected?'Отель: '+esc(selected.title)+' · '+esc(selected.city):'Нет текущего отеля. Выберите отель для расчёта.')+'</p>'
+}
+function placeFacts(p,expanded=false){
+  if(!p)return '';
+  const rate=Number.isFinite(p.rating)?'<p>★ '+esc(p.rating)+(Number.isFinite(p.count)?' · '+esc(p.count)+' оценок':'')+'</p>':'';
+  const hours=expanded&&Array.isArray(p.hours)&&p.hours.length?'<details><summary>Часы работы</summary><p class="muted">'+p.hours.map(esc).join('<br>')+'</p></details>':'';
+  const attr=Array.isArray(p.attributions)?p.attributions.map(a=>esc(a.provider||'')).filter(Boolean).join(' · '):'';
+  return '<div style="margin:9px 0;padding:10px;border:1px solid var(--line);border-radius:9px"><strong>'+esc(p.name||'Место')+'</strong><p class="muted">'+esc(p.address||'Адрес не указан')+'</p>'+rate+hours+'<p class="sub" style="margin-top:8px"><strong>Google Maps</strong>'+(attr?' · '+attr:'')+'</p></div>'
+}
+function routeKey(x){const h=chosenPlaceHotel();return x.id+'|'+(h?.id||'')+'|'+placeMode}
+function distanceFacts(x){
+  const r=placeRoute.get(routeKey(x));if(!r)return '';
+  if(r.error)return '<p class="sub">'+esc(r.error)+'</p>';
+  if(!Number.isFinite(r.meters)||!Number.isFinite(r.seconds))return '';
+  const dist=r.meters<1000?Math.round(r.meters)+' м':new Intl.NumberFormat('ru',{maximumFractionDigits:1}).format(r.meters/1000)+' км';
+  const min=Math.ceil(r.seconds/60),duration=min>=60?Math.floor(min/60)+' ч '+min%60+' мин':min+' мин';
+  return '<p style="font-weight:700;margin:8px 0">'+dist+' · '+duration+' '+(r.mode==='WALK'?'пешком':'на авто')+'</p><p class="sub">Маршрут Google Maps · ориентировочно'+(r.mode==='WALK'?'; пешеходные маршруты могут не содержать всех тротуаров и переходов.':'')+'</p>'+(r.warnings||[]).map(w=>'<p class="sub">'+esc(w)+'</p>').join('')
+}
+function placeCard(x){
+  const d=placeLive.get(x.id),url=checkedGoogleLink(x.mapUrl)||checkedGoogleLink(d?.mapsUrl)||maps([x.title,x.address,x.city].filter(Boolean).join(', '));
+  const displayName=x.title==='Место по ссылке'&&d?.name?d.name:x.title;
+  return '<strong>'+esc(displayName)+'</strong><p>'+esc(x.city)+' · '+esc(x.category)+'</p>'+(x.address?'<p class="muted">'+esc(x.address)+'</p>':'')+(x.note?'<p>'+esc(x.note)+'</p>':'')+placeFacts(d,true)+distanceFacts(x)+'<div class="actions">'+link('На карте',url)+(x.address?btn('Копировать адрес','copyplace',x.id):'')+(mapsConfigured()&&(x.placeId||x.mapUrl)?(placeBusy.has(x.id)?'<button disabled>Загрузка…</button>':btn(x.placeId?'Данные и расстояние':'Найти в Google Maps',x.placeId?'place-refresh':'place-resolve',x.id)):'')+'</div>'
+}
+function placeList(){const el=$('#saved-places');if(el)el.innerHTML=entries('places',items('places'),placeCard)}
+function paintPlaceResults(){
+  const el=$('#place-search-results');if(!el)return;
+  if(placeDraft?.data){
+    el.innerHTML=placeFacts(placeDraft.data,true)+'<p class="sub">Место выбрано. При сохранении запишется ссылка и идентификатор, данные Google будут подгружаться при просмотре.</p>';return
+  }
+  el.innerHTML=placeResults.length?'<p class="sub">Выберите точное место из результатов:</p>'+placeResults.map((p,i)=>placeFacts(p)+btn('Выбрать это место','place-choose',String(i))).join(''):'';
+}
+function showPlaces(){
+  const all=items('places'),e=all.find(x=>x.id===editing.places)||{},manual=e.title==='Место по ссылке'?'':e.title||'';
+  placeDraft=null;placeResults=[];placeLookupSerial++;
+  const value=checkedGoogleLink(e.mapUrl)||'';
+  dash.innerHTML='<h2>Избранные места</h2>'+note()+panel(e.id?'Изменить место':'Добавить место','<form data-form="places" id="place-form">'+field('Ссылка Google Maps','mapUrl','url',value,'maxlength="2000" placeholder="https://maps.app.goo.gl/…"')+select('Категория','category',[...new Set([...googlePlaceCats,e.category].filter(Boolean))],e.category||'Другое')+textArea('Комментарий','note',e.note)+'<input type="hidden" name="placeId" value="'+esc(checkedPlaceID(e.placeId)?e.placeId:'')+'"><div class="actions">'+btn('Получить данные Google Maps','place-search')+'</div><div id="place-search-status" class="sub" aria-live="polite"></div><div id="place-search-results"></div><details '+(!value&&e.id?'open':'')+'><summary>Название и адрес вручную (необязательно)</summary>'+field('Своё название','title','text',manual,'maxlength="150"')+field('Город','city','text',e.city||homeCityFor(today()),'maxlength="100"')+field('Адрес','address','text',e.address||'','maxlength="300"')+'</details><button class="primary">Сохранить</button></form>')+panel('Расстояние от проживания',hotelPicker())+panel('Сохранённые места','<div id="saved-places">'+entries('places',all,placeCard)+'</div>')+mapsSetup();
+  $('#place-form').elements.mapUrl.addEventListener('change',()=>{
+    const form=$('#place-form');if(!form)return;form.elements.placeId.value='';placeDraft=null;placeResults=[];placeLookupSerial++;
+    paintPlaceResults();$('#place-search-status').textContent='';if(mapsConfigured()&&checkedGoogleLink(form.elements.mapUrl.value))lookupPlace();
+  });
+  $('#place-hotel').onchange=e=>{placeHotelId=e.target.value;placeRoute.clear();const h=chosenPlaceHotel();$('#place-hotel-caption').textContent=h?'Отель: '+h.title+' · '+h.city:'Нет текущего отеля. Выберите отель для расчёта.';placeList()};
+  $('#place-mode').onchange=e=>{placeMode=e.target.value;placeRoute.clear();placeList()};
+  $('#place-maps-config').onsubmit=connectMaps;
+}
+async function connectMaps(e){
+  e.preventDefault();const form=e.currentTarget,status=$('#place-config-status'),endpoint=safeEndpoint(form.elements.endpoint.value),token=form.elements.token.value.trim()||(endpoint===mapsEndpoint?mapsToken:'');
+  if(!endpoint||!token){status.textContent='Введите HTTPS-адрес и код доступа.';return}
+  mapsEndpoint=endpoint;mapsToken=token;status.textContent='Проверяем соединение…';
+  try{await mapsCall({action:'health'});save('maps-endpoint',endpoint);try{sessionStorage.setItem('trip-maps-access',token)}catch{};notice('Соединение с тестовым сервером установлено');if(current==='places'&&status.isConnected){status.textContent='Подключено. Теперь можно получать данные.';$('#place-config-summary').textContent='Google Maps · тестовый модуль подключён';form.elements.token.value='';placeList()}}
+  catch(err){mapsToken='';try{sessionStorage.removeItem('trip-maps-access')}catch{};if(status.isConnected)status.textContent=err.message||'Не удалось подключиться.'}
+}
+async function lookupPlace(){
+  const form=$('#place-form'),status=$('#place-search-status');if(!form||!status)return;
+  const url=checkedGoogleLink(form.elements.mapUrl.value);if(!url){status.textContent='Вставьте корректную ссылку Google Maps.';return}
+  if(!mapsConfigured()){status.textContent='Сначала подключите тестовый модуль в настройках ниже. Место можно сохранить по ссылке уже сейчас.';return}
+  const seq=++placeLookupSerial;placeDraft=null;placeResults=[];form.elements.placeId.value='';paintPlaceResults();status.textContent='Получаем данные Google Maps…';
+  try{const data=await mapsCall({action:'search',url,city:form.elements.city.value});
+    if(current!=='places'||!form.isConnected||seq!==placeLookupSerial||url!==checkedGoogleLink(form.elements.mapUrl.value))return;
+    placeResults=(data.places||[]).filter(p=>checkedPlaceID(p.id));status.textContent=placeResults.length?'':'Место не найдено. Проверьте ссылку или введите название вручную.';paintPlaceResults()
+  }catch(err){if(form.isConnected&&seq===placeLookupSerial)status.textContent=err.message||'Не удалось получить данные.'}
+}
+function choosePlace(index){
+  const p=placeResults[Number(index)],form=$('#place-form');if(!p||!form)return;
+  const url=checkedGoogleLink(form.elements.mapUrl.value);if(!url)return;
+  placeDraft={url,data:p};form.elements.placeId.value=p.id;placeResults=[];$('#place-search-status').textContent='';paintPlaceResults()
+}
+async function calculatePlaceRoute(x){
+  const hotel=chosenPlaceHotel(),key=routeKey(x),mode=placeMode;
+  if(!hotel){placeRoute.set(key,{error:'Выберите отель для расчёта маршрута.'});return}
+  try{
+    const data=await mapsCall({action:'route',placeId:x.placeId,hotel:{url:checkedGoogleLink(hotel.mapUrl),address:hotel.address||'',city:hotel.city||''},mode});
+    placeRoute.set(key,data.route||{error:'Маршрут не найден.'})
+  }catch(err){placeRoute.set(key,{error:err.message||'Не удалось рассчитать маршрут.'})}
+}
+async function refreshPlace(id,withDetails=true){
+  const x=items('places').find(p=>p.id===id);if(!x||!checkedPlaceID(x.placeId)||placeBusy.has(id))return;
+  placeBusy.add(id);placeList();
+  try{
+    if(withDetails){const data=await mapsCall({action:'search',placeId:x.placeId});const p=data.places?.[0];if(!p)throw Error('Место не найдено.');placeLive.set(id,p)}
+    await calculatePlaceRoute(x);
+  }catch(err){placeRoute.set(routeKey(x),{error:err.message||'Не удалось получить данные.'})}
+  finally{placeBusy.delete(id);if(current==='places')placeList()}
+}
 function factor(c){return ['VND','UZS'].includes(c)?1:100}
 function computeBalances(rows){const out={};for(const x of rows){if(!currencies.includes(x.currency)||!people.includes(x.payer)||!Array.isArray(x.split)||!Number.isFinite(Number(x.amount))||Number(x.amount)<=0)continue;const split=[...new Set(x.split.filter(p=>people.includes(p)))];if(!split.length)continue;const c=x.currency,b=out[c]||(out[c]=Object.fromEntries(people.map(p=>[p,0]))),n=Math.round(Number(x.amount)*factor(c));b[x.payer]+=n;const q=Math.floor(n/split.length),r=n%split.length;split.forEach((p,i)=>b[p]-=q+(i<r?1:0))}return out}
 function transfers(b){const debt=people.filter(p=>b[p]<0).map(p=>[p,-b[p]]),cred=people.filter(p=>b[p]>0).map(p=>[p,b[p]]),out=[];let i=0,j=0;while(i<debt.length&&j<cred.length){const n=Math.min(debt[i][1],cred[j][1]);out.push([debt[i][0],cred[j][0],n]);debt[i][1]-=n;cred[j][1]-=n;if(!debt[i][1])i++;if(!cred[j][1])j++}return out}
@@ -308,13 +424,18 @@ async function loadFX(force){const version=++requestVersion,cached=read('fx',nul
 function selectFX(c){if(!currencies.includes(c))return;const v=convertFX(fxNumber(fxAmount),fxFrom,c,rates?.rates);if(!Number.isFinite(v))return;fxFrom=c;fxManual=true;fxAmount=String(Number(v.toPrecision(14)));$('#fx-from').value=c;$('#fx-amount').value=fxAmount;paintFX()}
 function refreshFXDay(){const d=today();if(current==='currency'&&d!==fxLastDay)showCurrency();if(current==='expenses'&&d!==expenseFXDay){expenseFXDay=d;loadFX(false)}}
 setInterval(refreshFXDay,30000);
-function validEntry(k,x){if(!x||typeof x!=='object'||typeof x.id!=='string'||x.id.length>120||typeof x.title!=='string'||!x.title.trim()||x.title.length>200)return false;if(k==='expenses')return currencies.includes(x.currency)&&people.includes(x.payer)&&typeof x.amount==='number'&&Number.isFinite(x.amount)&&x.amount>0&&x.amount<=1e9&&safeDate(x.date)&&Array.isArray(x.split)&&x.split.length>0&&x.split.every(p=>people.includes(p));if(k==='hotels')return typeof x.city==='string'&&typeof x.in==='string'&&typeof x.out==='string'&&(!x.in||safeDate(x.in))&&(!x.out||safeDate(x.out))&&(!x.in||!x.out||x.out>=x.in);if(k==='places')return typeof x.city==='string'&&typeof x.category==='string';return safeDate(x.date)}
-function storeForm(form){const k=form.dataset.form,fd=new FormData(form),x=Object.fromEntries(fd.entries());x.id=editing[k]||id();x.updated=Date.now();if(k==='expenses'){x.amount=Number(x.amount);x.split=fd.getAll('split');if(factor(x.currency)===1&&!Number.isInteger(x.amount)){notice('Для этой валюты укажите целую сумму');return}}if(!validEntry(k,x)){notice('Проверьте даты, сумму и участников');return}const all=items(k).filter(a=>a.id!==x.id);all.push(x);save(k,all);delete editing[k];setView(current);notice(storageFailed?'Сохранено только в памяти':'Сохранено')}
+function validEntry(k,x){if(!x||typeof x!=='object'||typeof x.id!=='string'||x.id.length>120||typeof x.title!=='string'||!x.title.trim()||x.title.length>200)return false;if(k==='expenses')return currencies.includes(x.currency)&&people.includes(x.payer)&&typeof x.amount==='number'&&Number.isFinite(x.amount)&&x.amount>0&&x.amount<=1e9&&safeDate(x.date)&&Array.isArray(x.split)&&x.split.length>0&&x.split.every(p=>people.includes(p));if(k==='hotels')return typeof x.city==='string'&&typeof x.in==='string'&&typeof x.out==='string'&&(!x.in||safeDate(x.in))&&(!x.out||safeDate(x.out))&&(!x.in||!x.out||x.out>=x.in);if(k==='places')return typeof x.city==='string'&&typeof x.category==='string'&&(!x.mapUrl||!!checkedGoogleLink(x.mapUrl))&&(!x.placeId||checkedPlaceID(x.placeId));return safeDate(x.date)}
+function storeForm(form){const k=form.dataset.form,fd=new FormData(form),x=Object.fromEntries(fd.entries());x.id=editing[k]||id();x.updated=Date.now();let selectedPlace=null;if(k==='places'){x.title=x.title.trim();x.mapUrl=x.mapUrl.trim();if(x.mapUrl){const url=checkedGoogleLink(x.mapUrl);if(!url){notice('Допустимы только ссылки Google Maps');return}x.mapUrl=url;if(!x.title)x.title='Место по ссылке'}else if(!x.title){notice('Вставьте ссылку или укажите название');return}if(placeDraft?.url===x.mapUrl&&placeDraft.data.id===x.placeId)selectedPlace=placeDraft.data;if(!x.mapUrl||!checkedPlaceID(x.placeId))delete x.placeId}if(k==='expenses'){x.amount=Number(x.amount);x.split=fd.getAll('split');if(factor(x.currency)===1&&!Number.isInteger(x.amount)){notice('Для этой валюты укажите целую сумму');return}}if(!validEntry(k,x)){notice('Проверьте даты, сумму и участников');return}const all=items(k).filter(a=>a.id!==x.id);all.push(x);save(k,all);delete editing[k];if(k==='places'){placeLive.delete(x.id);for(const key of placeRoute.keys())if(key.startsWith(x.id+'|'))placeRoute.delete(key);if(selectedPlace)placeLive.set(x.id,selectedPlace)}setView(current);notice(storageFailed?'Сохранено только в памяти':'Сохранено');if(k==='places'&&selectedPlace&&mapsConfigured())refreshPlace(x.id,false)}
 function exportData(){const data={version:1,exportedAt:new Date().toISOString(),data:Object.fromEntries(keys.map(k=>[k,items(k)]))};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='travel-data-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notice('Файл данных подготовлен')}
 async function importData(file){if(!file)return;try{if(file.size>2e6)throw Error('too large');const p=JSON.parse(await file.text());if(p.version!==1||!p.data||!keys.every(k=>Array.isArray(p.data[k])&&p.data[k].every(x=>validEntry(k,x))))throw Error('invalid format');for(const k of keys){const map=new Map(items(k).map(x=>[x.id,x]));for(const x of p.data[k]){const old=map.get(x.id);if(!old||Number(x.updated||0)>Number(old.updated||0))map.set(x.id,x)}save(k,[...map.values()])}notice('Данные объединены');setView(current)}catch(e){notice('Не удалось импортировать: неверный формат файла')}}
-function showMore(){dash.innerHTML='<h2>Настройки и данные</h2>'+panel('Установить на телефон','<p>Для быстрого доступа добавьте приложение на домашний экран. Расписание и сохранённые записи работают офлайн после первого успешного открытия.</p><div class="actions">'+btn('Установить приложение','install')+'</div><p class="sub">iPhone: откройте ссылку в Safari → Поделиться → На экран «Домой». Android: Chrome → меню → Установить приложение / Добавить на главный экран. Из Telegram сначала откройте во внешнем браузере.</p>')+panel('Обмен данными','<p>Экспортируйте записи об отелях, расходах, местах и событиях в JSON и передайте файл участникам через Telegram. Импорт объединяет записи по идентификатору, более свежая версия заменяет старую. Удаления не синхронизируются; удаляйте запись на каждом устройстве при необходимости.</p><div class="actions">'+btn('Экспорт JSON','export')+'</div><label class="field">Импорт JSON<input type="file" id="import-file" accept=".json,application/json"></label><p class="sub">Файл может содержать личные записи. Не публикуйте его в открытом доступе.</p>')+panel('Версия','<p>Travel Planner · 4.12</p><p class="sub">GitHub Pages · статический сайт. Онлайн-погода, курсы и трекер требуют интернет.</p><div class="actions">'+btn('Обновить страницу','reload')+'</div>');$('#import-file').onchange=e=>importData(e.target.files[0])}
+function showMore(){dash.innerHTML='<h2>Настройки и данные</h2>'+panel('Установить на телефон','<p>Для быстрого доступа добавьте приложение на домашний экран. Расписание и сохранённые записи работают офлайн после первого успешного открытия.</p><div class="actions">'+btn('Установить приложение','install')+'</div><p class="sub">iPhone: откройте ссылку в Safari → Поделиться → На экран «Домой». Android: Chrome → меню → Установить приложение / Добавить на главный экран. Из Telegram сначала откройте во внешнем браузере.</p>')+panel('Обмен данными','<p>Экспортируйте записи об отелях, расходах, местах и событиях в JSON и передайте файл участникам через Telegram. Импорт объединяет записи по идентификатору, более свежая версия заменяет старую. Удаления не синхронизируются; удаляйте запись на каждом устройстве при необходимости.</p><div class="actions">'+btn('Экспорт JSON','export')+'</div><label class="field">Импорт JSON<input type="file" id="import-file" accept=".json,application/json"></label><p class="sub">Файл может содержать личные записи. Не публикуйте его в открытом доступе.</p>')+panel('Версия','<p>Travel Planner · 4.13-demo</p><p class="sub">GitHub Pages · статический сайт. Онлайн-погода, курсы и трекер требуют интернет.</p><div class="actions">'+btn('Обновить страницу','reload')+'</div>');$('#import-file').onchange=e=>importData(e.target.files[0])}
 dash.addEventListener('submit',e=>{const f=e.target.closest('form[data-form]');if(!f)return;e.preventDefault();storeForm(f)});
 dash.addEventListener('click',async e=>{const b=e.target.closest('[data-action]');if(!b)return;const a=b.dataset.action,k=b.dataset.key;
+if(a==='place-search'){lookupPlace();return}
+if(a==='place-choose'){choosePlace(k);return}
+if(a==='place-refresh'){refreshPlace(k);return}
+if(a==='place-resolve'){editing.places=k;showPlaces();dash.scrollIntoView({block:'start'});lookupPlace();return}
+if(a==='maps-disconnect'){mapsToken='';mapsEndpoint='';save('maps-endpoint','');try{sessionStorage.removeItem('trip-maps-access')}catch{};placeLive.clear();placeRoute.clear();showPlaces();return}
 if(a==='home-day'){homeDate=k;paintHomeCalendar();dash.querySelector('[data-action="home-day"][data-key="'+k+'"]')?.focus({preventScroll:true});return}
 if(a==='home-prev'||a==='home-next'){changeHomeMonth(a==='home-prev'?-1:1);return}
 if(a==='home-today'){homeDate=today();homeMonth=homeDate.slice(0,7);paintHomeCalendar();return}
